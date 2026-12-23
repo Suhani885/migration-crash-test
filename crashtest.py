@@ -517,7 +517,7 @@ def markdown(report, link=None, suggested=()):
             out += ["🕒 **When it hurts least.** The same migration, measured at lower traffic:", "",
                     "| Traffic | Blocked user requests | Worst wait |", "|---|---|---|",
                     f"| {report['rps']} requests a second (tested above) | {o['blocked']:,} | {fmt_ms(o['worst_wait_ms'])} |"]
-            for lv in q["levels"]:
+            for lv in reversed(q["levels"]):  # highest traffic first, after the tested row
                 out.append(f"| {lv['rps']} requests a second"
                            + (f" (your quietest hour, {q['hour']:02d}:00 UTC)" if q["hour"] is not None else "")
                            + f" | {lv['blocked']:,} | {fmt_ms(lv['worst_wait_ms'])} |")

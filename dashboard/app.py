@@ -44,7 +44,7 @@ a { color:inherit; } .muted { color:var(--muted); } p.muted { text-wrap:balance;
 table { width:100%; border-collapse:collapse; font-size:.9rem; }
 td,th { text-align:left; padding:8px 6px; border-top:1px solid var(--line); vertical-align:top; }
 th { color:var(--muted); font-weight:500; border-top:0; }
-td.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+td.n,th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
 code,pre { font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
 pre { background:var(--code); padding:14px; border-radius:10px; overflow-x:auto; white-space:pre-wrap; }
 td code { word-break:break-word; }
@@ -102,7 +102,7 @@ def run_page(run_id, created, report):
         if q := m.get("quiet"):
             rows = [f"<tr><td>{report['rps']} requests a second (tested above)</td><td class=n>{o['blocked']:,}</td>"
                     f"<td class=n>{fmt_ms(o['worst_wait_ms'])}</td></tr>"]
-            for lv in q["levels"]:
+            for lv in reversed(q["levels"]):  # highest traffic first, after the tested row
                 when = f" (your quietest hour, {q['hour']:02d}:00 UTC)" if q.get("hour") is not None else ""
                 rows.append(f"<tr><td>{lv['rps']} requests a second{when}</td><td class=n>{lv['blocked']:,}</td>"
                             f"<td class=n>{fmt_ms(lv['worst_wait_ms'])}</td></tr>")

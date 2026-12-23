@@ -88,5 +88,9 @@ report["migrations"][0].update(best=None, quiet={"hour": 3, "levels": [{"rps": 1
 md = ct.markdown(report)
 assert "When it hurts least" in md and "03:00 UTC" in md, md
 assert "When it hurts least" in app.run_page("x", "now", report)
+report["migrations"][0]["quiet"] = {"hour": None, "levels": [{"rps": r, "blocked": 0, "worst_wait_ms": 0} for r in (20, 67)]}
+for out in (ct.markdown(report), app.run_page("x", "now", report)):
+    assert out.index("67 requests a second") < out.index("20 requests a second"), "quiet levels: highest traffic first"
+assert "td.n,th.n" in app.STYLE  # number headers line up with their numbers
 
 print("all checks passed")
