@@ -1,0 +1,7 @@
+.venv/
+.pgdata/
+__pycache__/
+report*.json
+comment.md
+devpost.md
+CLAUDE.local.md

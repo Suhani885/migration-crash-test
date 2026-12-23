@@ -1,0 +1,88 @@
+name: Migration Crash Test
+description: Runs new Postgres migrations on a production-sized copy under live traffic, measures blocked requests, and suggests safe rewrites.
+branding:
+  icon: activity
+  color: red
+
+inputs:
+  schema:
+    description: SQL file that creates your tables (read from the pull request's base branch)
+    required: true
+  migrations:
+    description: Folder of .sql migration files. Files the pull request adds are tested, in name order.
+    required: true
+  rows:
+    description: Fake rows per table
+    default: "1000000"
+  groq-api-key:
+    description: Groq API key. When set, the AI agent suggests and tests a safer rewrite.
+    required: false
+  hourly-rps:
+    description: Your traffic per hour, 24 comma-separated requests-per-second numbers from 00:00 UTC. Used to pick the quietest hour for migrations that can't be fixed.
+    required: false
+  dashboard-url:
+    description: Dashboard to send the report to
+    required: false
+  dashboard-token:
+    description: Token for the dashboard
+    required: false
+  github-token:
+    description: Token used to comment on the pull request
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install
+      shell: bash
+      run: pip install -q -r "$GITHUB_ACTION_PATH/requirements.txt"
+
+    - name: Start Postgres
+      shell: bash
+      run: |
+        docker run -d --name crashtest-pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:17
+        for i in $(seq 60); do docker exec crashtest-pg pg_isready -U postgres -q && break; sleep 1; done
+
+    - name: Crash-test new migrations
+      shell: bash
+      env:
+        PYTHONUNBUFFERED: "1"  # show progress in the log as it happens
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        GROQ_API_KEY: ${{ inputs.groq-api-key }}
+        DASHBOARD_URL: ${{ inputs.dashboard-url }}
+        DASHBOARD_TOKEN: ${{ inputs.dashboard-token }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        SCHEMA: ${{ inputs.schema }}
+        MIGRATIONS: ${{ inputs.migrations }}
+        ROWS: ${{ inputs.rows }}
+        HOURLY_RPS: ${{ inputs.hourly-rps }}
+      run: |
+        if [ -z "$BASE_SHA" ]; then echo "Run this action on pull_request events."; exit 1; fi
+        git fetch -q --depth=1 origin "$BASE_SHA"
+        # ponytail: file names with spaces aren't supported
+        files=$(git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- "$MIGRATIONS" | grep '\.sql$' | sort || true)
+        if [ -z "$files" ]; then echo "No new migrations in this pull request."; exit 0; fi
+        git show "$BASE_SHA:$SCHEMA" > "$RUNNER_TEMP/base_schema.sql"
+
+        set +e
+        python "$GITHUB_ACTION_PATH/crashtest.py" "$RUNNER_TEMP/base_schema.sql" $files \
+          --rows "$ROWS" ${GROQ_API_KEY:+--fix --suggest} ${DASHBOARD_URL:+--dashboard "$DASHBOARD_URL"} \
+          ${HOURLY_RPS:+--hourly-rps "$HOURLY_RPS"} \
+          --json "$RUNNER_TEMP/report.json" --markdown "$RUNNER_TEMP/comment.md"
+        status=$?
+        set -e
+
+        if [ -f "$RUNNER_TEMP/comment.md" ]; then
+          cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          # Update the bot's earlier comment instead of adding a new one on every push.
+          gh pr comment "$PR_NUMBER" --edit-last --body-file "$RUNNER_TEMP/comment.md" 2>/dev/null \
+            || gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/comment.md"
+        fi
+        exit $status

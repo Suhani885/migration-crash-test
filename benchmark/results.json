@@ -1,0 +1,240 @@
+[
+  {
+    "name": "danger_01_add_index",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 179,
+      "requests_during": 315,
+      "worst_wait_ms": 1556,
+      "migration_seconds": 1.57
+    },
+    "best": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 300,
+      "worst_wait_ms": 0,
+      "migration_seconds": 1.49,
+      "sql": "-- why: use CREATE INDEX CONCURRENTLY to avoid long exclusive locks on the orders table\n-- no-transaction\nCREATE INDEX CONCURRENTLY orders_customer_id_idx ON orders (customer_id);",
+      "why": "use CREATE INDEX CONCURRENTLY to avoid long exclusive locks on the orders table"
+    },
+    "attempts": 1
+  },
+  {
+    "name": "danger_02_add_unique_index",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 596,
+      "requests_during": 659,
+      "worst_wait_ms": 3277,
+      "migration_seconds": 3.29
+    },
+    "best": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 438,
+      "worst_wait_ms": 0,
+      "migration_seconds": 2.19,
+      "sql": "-- why: use CREATE UNIQUE INDEX CONCURRENTLY to avoid long exclusive lock while building the unique index\n-- no-transaction\nCREATE UNIQUE INDEX CONCURRENTLY customers_email_idx ON customers (email);",
+      "why": "use CREATE UNIQUE INDEX CONCURRENTLY to avoid long exclusive lock while building the unique index"
+    },
+    "attempts": 1
+  },
+  {
+    "name": "danger_03_index_on_expression",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 542,
+      "requests_during": 619,
+      "worst_wait_ms": 3079,
+      "migration_seconds": 3.09
+    },
+    "best": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 452,
+      "worst_wait_ms": 0,
+      "migration_seconds": 2.26,
+      "sql": "-- why: Build the lower\u2011email index concurrently and outside a transaction to avoid long\u2011lasting locks\n-- no-transaction\nCREATE INDEX CONCURRENTLY customers_lower_email_idx ON customers (lower(email));",
+      "why": "Build the lower\u2011email index concurrently and outside a transaction to avoid long\u2011lasting locks"
+    },
+    "attempts": 1
+  },
+  {
+    "name": "danger_04_widen_int_to_bigint",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 761,
+      "requests_during": 805,
+      "worst_wait_ms": 3963,
+      "migration_seconds": 4.02
+    },
+    "best": {
+      "error": null,
+      "blocked": 1,
+      "requests_during": 1678,
+      "worst_wait_ms": 201,
+      "migration_seconds": 8.39,
+      "sql": "-- why: replace the blocking type change with a new bigint column that is backfilled in small batches and swapped in a fast rename\n\n-- no-transaction\n\n/* 1. add a new bigint column that will become the final customer_id */\nALTER TABLE orders ADD COLUMN customer_id_bigint bigint;\n\n/* 2. keep the two columns in sync for new writes while back\u2011filling */\nCREATE OR REPLACE FUNCTION orders_sync_customer_id() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n    NEW.customer_id_bigint := NEW.customer_id;\n    RETURN NEW;\nEND;\n$$;\n\nCREATE TRIGGER orders_sync_customer_id_trg\nBEFORE INSERT OR UPDATE OF customer_id ON orders\nFOR EACH ROW EXECUTE FUNCTION orders_sync_customer_id();\n\n/* 3. back\u2011fill the new column in tiny batches \u2013 each UPDATE runs and commits on its own */\nDO $$\nDECLARE\n    batch_size   integer := 10000;\n    rows_updated integer;\nBEGIN\n    LOOP\n        /* update at most batch_size rows that are still NULL */\n        UPDATE orders\n        SET    customer_id_bigint = customer_id\n        WHERE  customer_id_bigint IS NULL\n        AND    ctid IN (\n                 SELECT ctid\n                 FROM   orders\n                 WHERE  customer_id_bigint IS NULL\n                 LIMIT  batch_size\n               );\n        GET DIAGNOSTICS rows_updated = ROW_COUNT;\n\n        /* exit when no more rows need updating */\n        IF rows_updated = 0 THEN\n            EXIT;\n        END IF;\n\n        /* commit the batch so the lock is released quickly */\n        COMMIT;\n    END LOOP;\nEND;\n$$;\n\n/* 4. make the new column NOT NULL (fast because it is already fully populated) */\nALTER TABLE orders ALTER COLUMN customer_id_bigint SET NOT NULL;\n\n/* 5. drop the trigger \u2013 writes are now safe on the original column alone */\nDROP TRIGGER orders_sync_customer_id_trg ON orders;\nDROP FUNCTION orders_sync_customer_id();\n\n/* 6. drop the old integer column and rename the new one to the original name */\nALTER TABLE orders DROP COLUMN customer_id;\nALTER TABLE orders RENAME COLUMN customer_id_bigint TO customer_id;\n\n/* 7. (optional) recreate any foreign\u2011key that referenced orders.customer_id */\n-- example, if there was a FK from other_table(customer_id) to orders(customer_id):\n-- ALTER TABLE other_table\n--   ADD CONSTRAINT other_table_customer_id_fkey\n--   FOREIGN KEY (customer_id) REFERENCES orders(id);\n\n/* 8. clean up \u2013 nothing else to keep */\n-- migration complete; the table now has customer_id as bigint with no prolonged locks.",
+      "why": "replace the blocking type change with a new bigint column that is backfilled in small batches and swapped in a fast rename"
+    },
+    "attempts": 3
+  },
+  {
+    "name": "danger_05_set_not_null",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 42,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.2
+    },
+    "best": null,
+    "attempts": 0
+  },
+  {
+    "name": "danger_06_add_check_constraint",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 38,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.18
+    },
+    "best": null,
+    "attempts": 0
+  },
+  {
+    "name": "danger_07_add_foreign_key",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 120,
+      "requests_during": 180,
+      "worst_wait_ms": 887,
+      "migration_seconds": 0.9
+    },
+    "best": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 193,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.97,
+      "sql": "-- why: add the foreign key using NOT VALID and a temporary concurrent index, then validate and drop the helper index to avoid long exclusive locks and leave the schema identical to the original\n\n-- no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_customer_id_helper ON orders(customer_id);\n\n-- no-transaction\nALTER TABLE orders\n  ADD CONSTRAINT orders_customer_fk\n  FOREIGN KEY (customer_id) REFERENCES customers(id) NOT VALID;\n\n-- no-transaction\nALTER TABLE orders\n  VALIDATE CONSTRAINT orders_customer_fk;\n\n-- no-transaction\nDROP INDEX CONCURRENTLY IF EXISTS idx_orders_customer_id_helper;",
+      "why": "add the foreign key using NOT VALID and a temporary concurrent index, then validate and drop the helper index to avoid long exclusive locks and leave the schema identical to the original"
+    },
+    "attempts": 2
+  },
+  {
+    "name": "danger_08_add_unique_constraint",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 401,
+      "requests_during": 450,
+      "worst_wait_ms": 2236,
+      "migration_seconds": 2.24
+    },
+    "best": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 412,
+      "worst_wait_ms": 0,
+      "migration_seconds": 2.06,
+      "sql": "-- why: create the unique index concurrently then attach the constraint, avoiding long exclusive locks\n-- no-transaction\nCREATE UNIQUE INDEX CONCURRENTLY idx_customers_email_unique ON customers (email);\nALTER TABLE customers ADD CONSTRAINT customers_email_unique UNIQUE USING INDEX idx_customers_email_unique;",
+      "why": "create the unique index concurrently then attach the constraint, avoiding long exclusive locks"
+    },
+    "attempts": 2
+  },
+  {
+    "name": "danger_09_backfill_update",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 618,
+      "requests_during": 955,
+      "worst_wait_ms": 4399,
+      "migration_seconds": 4.77
+    },
+    "best": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 917,
+      "worst_wait_ms": 0,
+      "migration_seconds": 4.58,
+      "sql": "-- why: create a partial index to target only rows needing change and update them in small SKIP\u202fLOCKED batches that commit after each batch, eliminating long exclusive locks  \n\n-- no-transaction\nCREATE INDEX CONCURRENTLY idx_orders_even_unarchived ON orders (id) WHERE (id % 2 = 0 AND status <> 'archived');\n\n-- no-transaction\nCREATE OR REPLACE PROCEDURE batch_update_orders()\nLANGUAGE plpgsql\nAS $$\nDECLARE\n    batch_size   integer := 5000;\n    rows_updated integer;\nBEGIN\n    LOOP\n        UPDATE orders o\n        SET    status = 'archived'\n        FROM  (\n                 SELECT id\n                 FROM   orders\n                 WHERE  id % 2 = 0\n                 AND    status <> 'archived'\n                 LIMIT  batch_size\n                 FOR UPDATE SKIP LOCKED\n               ) s\n        WHERE  o.id = s.id;\n\n        GET DIAGNOSTICS rows_updated = ROW_COUNT;\n        IF rows_updated = 0 THEN\n            EXIT;\n        END IF;\n\n        COMMIT;  -- finish this batch before starting the next\n    END LOOP;\nEND;\n$$;\n\nCALL batch_update_orders();\n\nDROP PROCEDURE IF EXISTS batch_update_orders();\n\n-- no-transaction\nDROP INDEX CONCURRENTLY IF EXISTS idx_orders_even_unarchived;",
+      "why": "create a partial index to target only rows needing change and update them in small SKIP\u202fLOCKED batches that commit after each batch, eliminating long exclusive locks"
+    },
+    "attempts": 3
+  },
+  {
+    "name": "danger_10_combined",
+    "expected": "danger",
+    "original": {
+      "error": null,
+      "blocked": 276,
+      "requests_during": 318,
+      "worst_wait_ms": 1571,
+      "migration_seconds": 1.58
+    },
+    "best": null,
+    "attempts": 3
+  },
+  {
+    "name": "safe_11_add_column_constant_default",
+    "expected": "safe",
+    "original": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 0,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.0
+    },
+    "best": null,
+    "attempts": 0
+  },
+  {
+    "name": "safe_12_create_index_concurrently",
+    "expected": "safe",
+    "original": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 136,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.68
+    },
+    "best": null,
+    "attempts": 0
+  },
+  {
+    "name": "safe_13_widen_varchar",
+    "expected": "safe",
+    "original": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 3,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.0
+    },
+    "best": null,
+    "attempts": 0
+  },
+  {
+    "name": "safe_14_rename_column",
+    "expected": "safe",
+    "original": {
+      "error": null,
+      "blocked": 0,
+      "requests_during": 1,
+      "worst_wait_ms": 0,
+      "migration_seconds": 0.0
+    },
+    "best": null,
+    "attempts": 0
+  }
+]
